@@ -9,16 +9,18 @@ class waveFunctionSolver:
         self.height = len(starting_grid[0])
     def solve(self, dt):
         new_grid = np.zeros(self.width, self.height)
-        L = laplace(self.grid)
-        L[0, :] = 0
-        L[-1, :] = 0
-        L[:, 0] = 0
-        L[:, -1] = 0
+        L = laplace(self.grid, mode='reflect')
+        #L[0, :] = 0
+        #L[-1, :] = 0
+        #L[:, 0] = 0
+        #L[:, -1] = 0
 
         potential = self.potential_matrix * self.grid
 
-        total_change = -L + potential
+        TimeDerivative = (L - potential)*1j
 
+        step = self.deltaT * TimeDerivative
 
+        new_grid += step
 
         return new_grid
