@@ -9,7 +9,7 @@ class waveFunctionSolver:
         self.height = len(starting_grid[0])
     def solve(self, dt):
         new_grid = np.zeros(self.width, self.height)
-        L = laplace(self.grid, mode='reflect')
+        L = laplace(self.grid, mode='constant', cval=0.0)
         #L[0, :] = 0
         #L[-1, :] = 0
         #L[:, 0] = 0
