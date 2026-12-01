@@ -11,7 +11,7 @@ class GaussianWavepacket:
         self.spread = tuple(map(float, spread))
         self.normalize = bool(normalize)
 
-    def __call__(self, X, Y, dx, xp):
+    def __call__(self, X, Y, dX, xp):
         x0, y0 = self.position
         px, py = self.momentum
         sx, sy = self.spread
@@ -20,6 +20,6 @@ class GaussianWavepacket:
         phase = xp.exp(1j*(px*x + py*y))
         psi = envelope * phase
         if self.normalize:
-            norm = xp.sum(xp.abs(psi)**2) * dx**2
+            norm = xp.sum(xp.abs(psi)**2) * dX[0]*dX[1]
             psi = psi / xp.sqrt(norm)
         return psi

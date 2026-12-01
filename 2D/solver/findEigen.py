@@ -13,7 +13,7 @@ class EigenSim2D(QMSim2D):
         self._E_prev = xp.inf
         self.normalize = True
 
-        self.absorber = None
+        self.eigenId=0
 
     # ---- hooks ----
     def _post_step(self):
@@ -44,7 +44,7 @@ class EigenSim2D(QMSim2D):
     def _new_guess(self):
         xp=self.xp
         rng = xp.random.default_rng(len(self.lower))
-        self.psi = rng.standard_normal((self.res, self.res)).astype(xp.complex128)
+        self.psi = rng.standard_normal(self.res).astype(xp.complex64)
         self._project_out()
         self.renorm()
         self.time, self._E_prev = 0.0, xp.inf
@@ -61,6 +61,8 @@ class EigenSim2D(QMSim2D):
         if abs(E - self._E_prev) < self.tol:
             self.lower.append(self.psi.copy())
             self.energies.append(E)
+            print("State", len(self.lower), "found")
+            print("E:", self.energies[-1], "Ha")
             if len(self.lower) >= self.n_target:
                 self.searching = False
             else:
@@ -75,7 +77,7 @@ class EigenSim2D(QMSim2D):
 
     def load_superposition(self, coeffs):
         xp=self.xp
-        self.psi = sum(c * s for c, s in zip(coeffs, self.lower)).astype(xp.complex128)
+        self.psi = sum(c * s for c, s in zip(coeffs, self.lower)).astype(xp.complex64)
         self.renorm()
         self.time, self.searching = 0.0, False
 
@@ -113,7 +115,7 @@ class EigenSim2D(QMSim2D):
                 raise ValueError(f"size/mass mismatch: file ({size}, {mass}), sim ({self.size}, {self.mass})")
             if tag and saved_tag and tag != saved_tag:
                 raise ValueError(f"tag mismatch: file '{saved_tag}', requested '{tag}'")
-            states = [xp.asarray(s, dtype=xp.complex128) for s in data["states"]]
+            states = [xp.asarray(s, dtype=xp.complex64) for s in data["states"]]
             energies = [float(e) for e in data["energies"]]
 
         if append:

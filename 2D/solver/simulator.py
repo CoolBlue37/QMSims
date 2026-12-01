@@ -17,44 +17,47 @@ class QMSim2D:
         use_gpu=False,
         normalize_initial=True,
     ):
-        if size <= 0:
-            raise ValueError("size must be positive")
-        if int(res) < 3:
-            raise ValueError("res must be at least 3")
+        # if size <= 0:
+        #     raise ValueError("size must be positive")
+        # if int(res) < 3:
+        #     raise ValueError("res must be at least 3")
         if mass <= 0:
             raise ValueError("mass must be positive")
 
         self.xp = get_backend(use_gpu)
         xp = self.xp
         self.use_gpu = bool(use_gpu)
-        self.size = float(size)
-        self.res = int(res)
+        self.size = size
+        self.res = res
         self.mass = float(mass)
         self.integrator = integrator
         self.time = 0.0
 
-        axis = xp.linspace(-self.size, self.size, self.res)
-        self.x, self.y = axis, axis
-        self.X, self.Y = xp.meshgrid(axis, axis, indexing="xy")
-        self.dx = 2.0 * self.size / (self.res - 1)
+        self.x = xp.linspace(-self.size[0], self.size[0], self.res[0], endpoint=False)
+        self.y = xp.linspace(-self.size[1], self.size[1], self.res[1], endpoint=False)
+        self.dx = self.x[1] - self.x[0]
+        self.dy = self.y[1] - self.y[0]
+        self.dX=(self.dx, self.dy)
+        self.dA=self.dx*self.dy
+        self.X, self.Y = xp.meshgrid(self.x, self.y, indexing="ij") 
 
         self.V = self._evaluate_field(potential, "potential")
         self.absorber = (
-            xp.zeros_like(self.V, dtype=xp.complex128)
+            xp.zeros_like(self.V, dtype=xp.complex64)
             if absorber is None else self._evaluate_field(absorber, "absorber")
         )
         self.V = xp.asarray(self.V, dtype=xp.float64)
-        self.absorber = xp.asarray(self.absorber, dtype=xp.complex128)
-        self.V_eff = self.V.astype(xp.complex128) + self.absorber
+        self.absorber = xp.asarray(self.absorber, dtype=xp.complex64)
+        self.V_eff = self.V.astype(xp.complex64) + self.absorber
 
         self.psi = xp.asarray(
-            initial_wavepacket(self.X, self.Y, self.dx, xp),
-            dtype=xp.complex128,
+            initial_wavepacket(self.X, self.Y, self.dX, xp),
+            dtype=xp.complex64,
         )
-        if self.psi.shape != (self.res, self.res):
-            raise ValueError(f"initial wavepacket returned {self.psi.shape}; expected {(self.res, self.res)}")
+        if self.psi.shape != self.res:
+            raise ValueError(f"initial wavepacket returned {self.psi.shape}; expected {self.res}")
         if normalize_initial:
-            norm = xp.sum(xp.abs(self.psi)**2) * self.dx**2
+            norm = xp.sum(xp.abs(self.psi)**2) * self.dA
             if to_scalar(norm) <= 0:
                 raise ValueError("initial wavepacket has zero norm")
             self.psi /= xp.sqrt(norm)
@@ -80,15 +83,15 @@ class QMSim2D:
             value = field
         value = xp.asarray(value)
         if value.ndim == 0:
-            value = xp.full((self.res, self.res), value)
-        if value.shape != (self.res, self.res):
-            raise ValueError(f"{label} must have shape {(self.res, self.res)}, got {value.shape}")
+            value = xp.full(self.res, value)
+        if value.shape != self.res:
+            raise ValueError(f"{label} must have shape {self.res}, got {value.shape}")
         return value
 
     def step(self, dt):
         xp = self.xp
         self.psi = self.integrator.step(
-            self.psi, self.V_eff, complex(dt), self.dx, self.mass, self.xp
+            self.psi, self.V_eff, complex(dt), self.dX, self.mass, self.xp
         )
         self._post_step()
         if self.normalize: self.renorm()
@@ -115,27 +118,28 @@ class QMSim2D:
 
     def norm(self):
         xp = self.xp
-        return to_scalar(xp.sum(xp.abs(self.psi)**2) * self.dx**2)
+        return to_scalar(xp.sum(xp.abs(self.psi)**2) * self.dA)
 
     def expectation_position(self):
         xp = self.xp
         density = xp.abs(self.psi)**2
-        norm = xp.sum(density) * self.dx**2
+        norm = xp.sum(density) * self.dA
         if to_scalar(norm) == 0:
             return (float("nan"), float("nan"))
-        ex = xp.sum(self.X*density) * self.dx**2 / norm
-        ey = xp.sum(self.Y*density) * self.dx**2 / norm
+        ex = xp.sum(self.X*density) * self.dA / norm
+        ey = xp.sum(self.Y*density) * self.dA / norm
         return to_scalar(ex), to_scalar(ey)
 
     def get_energy_expectation(self):
         """Physical energy <T+V>; absorber is intentionally excluded."""
         xp = self.xp
         psi_k = xp.fft.fft2(self.psi)
-        k = 2.0 * xp.pi * xp.fft.fftfreq(self.res, d=self.dx)
-        kx, ky = xp.meshgrid(k, k, indexing="xy")
+        nx = 2.0 * xp.pi * xp.fft.fftfreq(self.res[0], d=self.dX[0])
+        ny = 2.0 * xp.pi * xp.fft.fftfreq(self.res[1], d=self.dX[1])
+        kx, ky = xp.meshgrid(nx, ny, indexing="ij")
         kinetic = xp.sum((kx*kx + ky*ky) * xp.abs(psi_k)**2)
-        kinetic *= self.dx**2 / (2.0 * self.mass * self.res**2)
-        potential = xp.sum(xp.real(self.V) * xp.abs(self.psi)**2) * self.dx**2
+        kinetic *= self.dA / (2.0 * self.mass * self.res[0]*self.res[1])
+        potential = xp.sum(xp.real(self.V) * xp.abs(self.psi)**2) * self.dA
         return to_scalar(kinetic + potential)
 
     def snapshot(self):
@@ -144,10 +148,10 @@ class QMSim2D:
         density = xp.abs(self.psi)**2
         x_mean, y_mean = self.expectation_position()
         return {
-            "prob": to_cpu(density),
-            "real": to_cpu(self.psi.real),
-            "imag": to_cpu(self.psi.imag),
-            "potential": to_cpu(self.V),
+            "prob": to_cpu(density.T),
+            "real": to_cpu(self.psi.real.T),
+            "imag": to_cpu(self.psi.imag.T),
+            "potential": to_cpu(self.V.T),
             "norm": self.norm(),
             "E": self.get_energy_expectation(),
             "time": complex(self.time),

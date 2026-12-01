@@ -1,20 +1,19 @@
 """Classical fourth-order Runge-Kutta propagator."""
 from solver.operators import laplacian_2d
 
-
 class RK4:
     name = "RK4 (finite difference)"
 
     def __init__(self, boundary="periodic"):
         self.boundary = boundary
 
-    def _rhs(self, psi, potential_eff, dx, mass, xp):
-        lap = laplacian_2d(psi, dx, xp, boundary=self.boundary)
+    def _rhs(self, psi, potential_eff, dX, mass, xp):
+        lap = laplacian_2d(psi, dX, xp, boundary=self.boundary)
         h_psi = -(lap / (2.0 * mass)) + potential_eff * psi
         return -1j * h_psi
 
-    def step(self, psi, potential_eff, dt, dx, mass, xp):
-        f = lambda state: self._rhs(state, potential_eff, dx, mass, xp)
+    def step(self, psi, potential_eff, dt, dX, mass, xp):
+        f = lambda state: self._rhs(state, potential_eff, dX, mass, xp)
         k1 = f(psi)
         k2 = f(psi + 0.5 * dt * k1)
         k3 = f(psi + 0.5 * dt * k2)
