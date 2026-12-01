@@ -1,0 +1,4 @@
+numpy>=1.24
+matplotlib>=3.7
+# Optional GPU support: install the CuPy package matching your CUDA version.
+# Example package names vary by CUDA release (cupy-cuda12x, etc.).
