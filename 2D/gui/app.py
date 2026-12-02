@@ -89,7 +89,7 @@ def run(simulator, dt, lenPot, lenPsi, units="Hartree", frames=400, interval=20,
         return prob_image, real_image, marker, metrics
 
     def update(frame):
-        if np.abs(simulator.time) <= 6.28: simulator.advance(dt, STEPS)
+        simulator.advance(dt, STEPS)
         s = simulator.snapshot()   # ideally: snapshot(include_potential=False)
         prob_image.set_data(s["prob"])
         real_image.set_data(s["real"])
