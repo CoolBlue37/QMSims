@@ -43,16 +43,16 @@ class QMSim2D:
 
         self.V = self._evaluate_field(potential, "potential")
         self.absorber = (
-            xp.zeros_like(self.V, dtype=xp.complex64)
+            xp.zeros_like(self.V, dtype=xp.complex128)
             if absorber is None else self._evaluate_field(absorber, "absorber")
         )
         self.V = xp.asarray(self.V, dtype=xp.float64)
-        self.absorber = xp.asarray(self.absorber, dtype=xp.complex64)
-        self.V_eff = self.V.astype(xp.complex64) + self.absorber
+        self.absorber = xp.asarray(self.absorber, dtype=xp.complex128)
+        self.V_eff = self.V.astype(xp.complex128) + self.absorber
 
         self.psi = xp.asarray(
             initial_wavepacket(self.X, self.Y, self.dX, xp),
-            dtype=xp.complex64,
+            dtype=xp.complex128,
         )
         if self.psi.shape != self.res:
             raise ValueError(f"initial wavepacket returned {self.psi.shape}; expected {self.res}")
@@ -68,6 +68,12 @@ class QMSim2D:
         self.n_target = 0
         self._E_prev = xp.inf
         self.normalize = False
+
+        # simulator.py, in __init__, right after self.X, self.Y are built
+        kx = 2.0 * xp.pi * xp.fft.fftfreq(self.res[0], d=float(self.dx))
+        ky = 2.0 * xp.pi * xp.fft.fftfreq(self.res[1], d=float(self.dy))
+        KX, KY = xp.meshgrid(kx, ky, indexing="ij")          # same layout as SSFM
+        self.k2 = (KX * KX + KY * KY)                         # float64
 
     def _evaluate_field(self, field, label):
         xp = self.xp
@@ -131,16 +137,21 @@ class QMSim2D:
         return to_scalar(ex), to_scalar(ey)
 
     def get_energy_expectation(self):
-        """Physical energy <T+V>; absorber is intentionally excluded."""
         xp = self.xp
         psi_k = xp.fft.fft2(self.psi)
-        nx = 2.0 * xp.pi * xp.fft.fftfreq(self.res[0], d=self.dX[0])
-        ny = 2.0 * xp.pi * xp.fft.fftfreq(self.res[1], d=self.dX[1])
-        kx, ky = xp.meshgrid(nx, ny, indexing="ij")
-        kinetic = xp.sum((kx*kx + ky*ky) * xp.abs(psi_k)**2)
-        kinetic *= self.dA / (2.0 * self.mass * self.res[0]*self.res[1])
-        potential = xp.sum(xp.real(self.V) * xp.abs(self.psi)**2) * self.dA
-        return to_scalar(kinetic + potential)
+        relativistic=False
+        try:
+            if self.integrator.relativistic: relativistic=True
+        except:
+            pass
+        if not relativistic:
+            kinetic = self.k2/(2.0*self.mass)
+        else:
+            kinetic = self.integrator.kinetic(self.res, self.dX, self.mass, xp)
+        kinetic = xp.sum(kinetic * xp.abs(psi_k)**2, dtype=xp.float64)
+        kinetic *= self.dA / (self.res[0] * self.res[1])
+        potential = xp.sum(self.V * xp.abs(self.psi)**2, dtype=xp.float64) * self.dA
+        return to_scalar((kinetic + potential) / self.norm())
 
     def snapshot(self):
         """Return CPU arrays and Python scalars, ready for Matplotlib."""

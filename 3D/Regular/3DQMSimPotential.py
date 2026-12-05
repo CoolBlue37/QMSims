@@ -125,7 +125,7 @@ def main():
         slit_params=(0.03, 0.075, 0.1),
         potential=000,
         initialPos=(0, 0, 0),
-        initialP=(0, 0, 10),
+        initialP=(0, 0, 0),
         initialSpread=(1, 1, 1.5),
         absorber_strength=0,
         mass=1.0,

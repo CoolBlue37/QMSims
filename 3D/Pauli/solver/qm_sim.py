@@ -2,9 +2,11 @@ import cupy as cp
 import numpy as np
 from cupyx.scipy.fft import get_fft_plan
 import math
-from HAtom import (
+from utils.HAtom import (
     func1S, func2S, func2Py, func3S, func3Py, func3Dy2 
 )
+
+import cufinufft
 
 F32 = cp.float32
 C64 = cp.complex64
@@ -307,9 +309,9 @@ class QM_Sim_3D:
                              self.dx, self.dy, self.dz, factor, self.resX, self.resY, self.resZ, out)
         return out
 
-    def stepVectorMomentum(self, dt):
+    def stepVectorMomentum(self):
         factor = (-self.e / self.mass)
-        sub_dt = (dt/2) / self.vp_subcycles
+        sub_dt = (self.dt/2) / self.vp_subcycles
         for _ in range(self.vp_subcycles):
             k1 = self._vp_deriv(self.psi, factor)
             k2 = self._vp_deriv(self.psi + 0.5 * sub_dt * k1, factor)
@@ -319,6 +321,36 @@ class QM_Sim_3D:
         psiK = cp.fft.fftn(self.psi, axes=(0, 1, 2))
         psiK *= self.momentum_phase * self.dealias_filter
         self.psi = cp.fft.ifftn(psiK, axes=(0, 1, 2))
+
+    def stepVectorMomentumCharacteristic(self):
+
+        z = cp.stack(cp.meshgrid(self.x1, self.y1, self.z1, indexing="ij"), axis=0)
+
+        z = self.characteristicEvolve(z, self.dt/2)
+
+        pk = cp.fft.fftn(self.psi, axes=(0, 1, 2))
+
+        self.psi = cp.stack(
+            cufinufft.nufft3d2(z[0], z[1], z[2], pk[0]),
+            cufinufft.nufft3d2(z[0], z[1], z[2], pk[0]),
+            axis=-1
+            )
+
+    def characteristicEvolve(self, z, dt):
+        sub_dt = -dt/self.vp_subcycles
+        for i in range(self.vp_subcycles):
+            z = self.characteristicRK4(z, self.t+sub_dt*i+dt, sub_dt)
+
+        return z
+
+    def characteristicRK4(self, z, t, dt):
+        factor = (self.e / self.mass)
+        k1 = dt*factor*self.a_field_fn(z[0], z[1], z[2], t)
+        k2 = dt*factor*self.a_field_fn(z[0]+k1[0]/2, z[1]+k1[1]/2, z[2]+k1[2]/2, t+dt/2)
+        k3 = dt*factor*self.a_field_fn(z[0]+k2[0]/2, z[1]+k2[1]/2, z[2]+k2[2]/2, t+dt/2)
+        k4 = dt*factor*self.a_field_fn(z[0]+k3[0], z[1]+k3[1], z[2]+k3[2], t+dt)
+
+        return z+(k1+2*k2+2*k3+k4)/6
 
     def stepMask(self):
         self.psi *= self.ampMask[..., cp.newaxis]
@@ -342,9 +374,9 @@ class QM_Sim_3D:
             self.stepPhi(dt)
             self.stepMask()
             self.stepMagnetic(dt)
-            if self.e != 0: self.stepVectorMomentum(dt)
+            if self.e != 0: self.stepVectorMomentumCharacteristic()
             self.stepMomentum(dt)
-            if self.e != 0: self.stepVectorMomentum(dt)
+            if self.e != 0: self.stepVectorMomentumCharacteristic()
             self.stepMagnetic(dt)
             self.stepMask()
             self.stepPhi(dt)
@@ -385,25 +417,27 @@ class QM_Sim_3D:
             kinematicMomentum = cp.stack([piX, piY, piZ])
 
         state1S = func1S(self.mass, self.e, self.x1, self.y1, self.z1)
-
         state2S = func2S(self.mass, self.e, self.x1, self.y1, self.z1)
-
         state2Py = func2Py(self.mass, self.e, self.x1, self.y1, self.z1)
-
         state3S = func3S(self.mass, self.e, self.x1, self.y1, self.z1)
-
         state3Py = func3Py(self.mass, self.e, self.x1, self.y1, self.z1)
-
         state3Dy2 = func3Dy2(self.mass, self.e, self.x1, self.y1, self.z1)
 
+        state1S = state1S[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
+        state2S = state2S[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
+        state2Py = state2Py[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
+        state3S = state3S[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
+        state3Py = state3Py[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
+        state13Dy2 = state3Dy2[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
+
         
         
-        align1S = cp.abs(cp.sum(state1S[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
-        align2S = cp.abs(cp.sum(state2S[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
-        align2Py = cp.abs(cp.sum(state2Py[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
-        align3S = cp.abs(cp.sum(state3S[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
-        align3Py = cp.abs(cp.sum(state3Py[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
-        align3Dy2 = cp.abs(cp.sum(state3Dy2[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
+        align1S = cp.abs(cp.sum(cp.conj(state1S) * self.psi) * self.dx*self.dy*self.dz)**2
+        align2S = cp.abs(cp.sum(cp.conj(state2S) * self.psi) * self.dx*self.dy*self.dz)**2
+        align2Py = cp.abs(cp.sum(cp.conj(state2Py) * self.psi) * self.dx*self.dy*self.dz)**2
+        align3S = cp.abs(cp.sum(cp.conj(state3S) * self.psi) * self.dx*self.dy*self.dz)**2
+        align3Py = cp.abs(cp.sum(cp.conj(state3Py) * self.psi) * self.dx*self.dy*self.dz)**2
+        align3Dy2 = cp.abs(cp.sum(cp.conj(state3Dy2) * self.psi) * self.dx*self.dy*self.dz)**2
 
         aligns = [align1S, align2S, align2Py, align3S, align3Py, align3Dy2]
 

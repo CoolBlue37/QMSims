@@ -6,4 +6,4 @@ class RingOscillator:
         self.r_0 = r_0
 
     def __call__(self, X, Y, size, xp):
-        return 0.5 * self.mass * self.omega**2 * (xp.sqrt(X**2 + Y**2)-self.r_0)**2
+        return 0.5 * self.mass * self.omega**2 * (xp.sqrt(X**2 + Y**2+9e-4)-self.r_0)**2
