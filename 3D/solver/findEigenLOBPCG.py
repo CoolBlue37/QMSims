@@ -2,7 +2,6 @@
 import cupy as cp
 import cupyx.scipy.fft as sfft
 from cupyx.scipy.sparse.linalg import LinearOperator, lobpcg
-from .operators import laplacian_2d
 
 from .findEigenITE import EigenSim3DITE
 
@@ -65,8 +64,8 @@ class EigenSim3DLOBPCG(EigenSim3DITE):
 
     # ---- GPU operators ----
     def _operators(self):
-        Nx, Ny = self.res
-        N = Nx * Ny
+        Nx, Ny, Nz = self.res
+        N = Nx * Ny * Nz
 
         T = self._kinetic_gpu()
 
@@ -80,29 +79,24 @@ class EigenSim3DLOBPCG(EigenSim3DITE):
         P = 1.0 / (T + c)
 
         def to_grid(X):
-            return X.T.reshape(X.shape[1], Nx, Ny)
+            return X.T.reshape(X.shape[1], Nx, Ny, Nz)
 
         def H_mat(X):
             B = to_grid(X)
 
-            TB = sfft.ifft2(
-                T * sfft.fft2(B, axes=(1, 2)),
-                axes=(1, 2)
+            TB = sfft.ifftn(
+                T * sfft.fftn(B, axes=(1, 2, 3)),
+                axes=(1, 2, 3)
             ).real
 
             return (TB + V * B).reshape(B.shape[0], N).T
-
-        def H_matRK4(X):
-            B = to_grid(X)
-
-            TB = laplacian_2d(B, self.dX)
-
+        
         def M_mat(X):
             B = to_grid(X)
 
-            out = sfft.ifft2(
-                P * sfft.fft2(B, axes=(1, 2)),
-                axes=(1, 2)
+            out = sfft.ifftn(
+                P * sfft.fftn(B, axes=(1, 2, 3)),
+                axes=(1, 2, 3)
             ).real
 
             return out.reshape(B.shape[0], N).T
@@ -121,8 +115,8 @@ class EigenSim3DLOBPCG(EigenSim3DITE):
     def find_states(self, n_states, **_ignored):
         xp = self.xp
 
-        Nx, Ny = self.res
-        N = Nx * Ny
+        Nx, Ny, Nz = self.res
+        N = Nx * Ny * Nz
 
         A, M = self._operators()
 
@@ -159,13 +153,13 @@ class EigenSim3DLOBPCG(EigenSim3DITE):
             if len(hist) else []
         )
 
-        scale = 1.0 / cp.sqrt(float(self.dA))
+        scale = 1.0 / cp.sqrt(float(self.dV))
 
         self.lower = []
         self.energies = []
 
         for i in range(n_states):
-            psi = (X[:, i] * scale).reshape(Nx, Ny)
+            psi = (X[:, i] * scale).reshape(Nx, Ny, Nz)
 
             self.lower.append(
                 xp.asarray(psi, dtype=self.psi.dtype)

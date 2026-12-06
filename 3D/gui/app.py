@@ -5,27 +5,54 @@ while using the Pauli GUI's PyVista-based 3D rendering approach. Numerical
 arrays are transferred to CPU only for visualization; propagation remains
 inside the simulator's NumPy/CuPy backend.
 
-Install with: ``pip install pyvista vtk``
+Install with: ``pip install pyvista vtk matplotlib``
+
+Keys: space = pause, r = reset camera, a = rescale color range to current data.
 """
 from __future__ import annotations
 
+import traceback
+import warnings
+from pathlib import Path
+import time
+
 import numpy as np
 import pyvista as pv
+from matplotlib import colormaps
+from vtk.util.numpy_support import vtk_to_numpy
+from vtkmodules.vtkCommonDataModel import vtkPiecewiseFunction
+from vtkmodules.vtkRenderingCore import vtkColorTransferFunction
 
 from core.backend import to_cpu
 
-from vtk.util.numpy_support import vtk_to_numpy
-from vtkmodules.vtkRenderingCore import (
-    vtkActor2D,
-    vtkPolyDataMapper2D,
-)
-from vtkmodules.vtkCommonDataModel import vtkPolyData
-from vtkmodules.vtkCommonCore import vtkPoints
-from vtkmodules.vtkCommonDataModel import vtkCellArray
-
-from pathlib import Path
-
+pv.global_theme.allow_empty_mesh = True
 pv.global_theme.font.family = "courier"
+
+warnings.filterwarnings("ignore", module="pyvista")
+
+# --------------------------------------------------------------------------
+# Visual tuning
+# --------------------------------------------------------------------------
+CLIP_FRACTION = 0.01        # initial value; |psi|^2 range tops out at this fraction of the reference peak
+                            # (Re(psi) uses sqrt of it, i.e. the same cut in amplitude). Live slider.
+OPACITY_GAIN = 0.8          # max per-sample opacity
+OPACITY_MIDPOINT = 0.5      # where the opacity sigmoid crosses 50% (0..1 of the color range)
+OPACITY_SHARPNESS = 10.0    # higher = crisper cloud edges, lower = softer/blurrier
+N_TF_POINTS = 64
+
+FIELDS = {
+    "probability": {
+        "cmap": "inferno",
+        "signed": False,
+        "title": "Probability density |psi|^2",
+    },
+    "real": {
+        "cmap": "coolwarm",
+        "signed": True,
+        "title": "Real wavefunction Re(psi)",
+    },
+}
+
 
 def apply_custom_font(plotter, font_path):
     font_path = str(Path(font_path).resolve(strict=True))
@@ -48,6 +75,7 @@ def apply_custom_font(plotter, font_path):
         apply(bar.GetLabelTextProperty())
 
     plotter.render()
+
 
 def update_vtk_array(grid, name, values):
     vtk_array = grid.GetPointData().GetArray(name)
@@ -90,7 +118,7 @@ def _metrics(simulator, units):
         time *= au_time
         e_unit, x_unit, t_unit = "eV", "m", "s"
     else:
-        e_unit, x_unit, t_unit = "Ha", "a₀", "a.u."
+        e_unit, x_unit, t_unit = "Ha", "au", "aut"
 
     return (
         f"QMSims 3D:\n"
@@ -98,6 +126,44 @@ def _metrics(simulator, units):
         f"<r>: ({position[0]:.4e}, {position[1]:.4e}, "
         f"{position[2]:.4e}) {x_unit}"
     )
+
+
+def _sigmoid01(x):
+    """Sigmoid rescaled so that 0 -> 0 and 1 -> 1 exactly."""
+    def s(v):
+        return 1.0 / (1.0 + np.exp(-OPACITY_SHARPNESS * (v - OPACITY_MIDPOINT)))
+    s0, s1 = s(0.0), s(1.0)
+    return float((s(x) - s0) / (s1 - s0))
+
+
+def _build_transfer_functions(cmap_name, clim, signed):
+    """Color + opacity transfer functions over the data range ``clim``.
+
+    VTK volume rendering reads these from the vtkVolumeProperty, in data
+    units. They must be rebuilt whenever the displayed field or its range
+    changes. Opacity is exactly zero at the low end (or at zero for signed
+    data) so that near-zero voxels, which are black in inferno, do not
+    accumulate into an opaque black box.
+    """
+    lo, hi = float(clim[0]), float(clim[1])
+    if hi <= lo:
+        hi = lo + 1e-12
+
+    cmap = colormaps[cmap_name]
+    ctf = vtkColorTransferFunction()
+    otf = vtkPiecewiseFunction()
+
+    for i in range(N_TF_POINTS + 1):
+        t = i / N_TF_POINTS
+        value = lo + t * (hi - lo)
+
+        r, g, b, _ = cmap(t)
+        ctf.AddRGBPoint(value, r, g, b)
+
+        a = abs(2.0 * t - 1.0) if signed else t
+        otf.AddPoint(value, OPACITY_GAIN * _sigmoid01(a))
+
+    return ctf, otf
 
 
 def run(
@@ -127,6 +193,7 @@ def run(
         ``"Hartree"`` for atomic units or ``"SI"`` for display conversion.
     frames:
         Maximum number of timer callbacks (not a fixed simulation duration).
+        Paused ticks still count toward this limit.
     interval:
         Animation timer interval in milliseconds.
     scrollLower:
@@ -143,6 +210,26 @@ def run(
     nx, ny, nz = simulator.res
     dx, dy, dz = (float(to_cpu(v)) for v in simulator.dX)
     x0, y0, z0 = (-simulator.size[0], -simulator.size[1], -simulator.size[2])
+    xp = simulator.xp
+
+    state = {
+        "paused": False,
+        "show_slices": False,
+        "show_potential": False,
+        "closed": False,
+        "hide_volume": False,
+        "show_real": False,
+        "clip": float(CLIP_FRACTION),
+    }
+
+    def active():
+        return "real" if state["show_real"] else "probability"
+
+    if scrollLower and len(simulator.lower) == 0:
+        raise IndexError("Simulator Object has no eigenstates in .lower, run find_states or load_states first.")
+
+    if scrollLower:
+        simulator.load_state(0)
 
     probability, real, potential = _volume_data(simulator)
 
@@ -157,7 +244,17 @@ def run(
     grid.point_data["real"] = real.ravel(order="F")
     grid.point_data["potential"] = potential.ravel(order="F")
 
+    # Fixed reference scales for color limits. Re-capturing them every frame
+    # makes the colors pulse as the packet spreads; press "a" to rescale.
     pmax = max(float(np.nanmax(probability)), 1e-12)
+    ref = {"probability": pmax, "real": float(np.sqrt(pmax))}
+
+    def get_clim(field):
+        if field == "real":
+            r = float(np.sqrt(state["clip"])) * ref["real"]
+            return (-r, r)
+        return (0.0, state["clip"] * ref["probability"])
+
     p = pv.Plotter(window_size=(1440, 900), title="QMSims · 3D Quantum Simulator")
 
     def add_top_right_checkbox(callback, label, y, size=24):
@@ -180,7 +277,7 @@ def run(
             position=(x - 150, height - y - size + 5),
             font_size=10,
             color="white",
-            font="courier"
+            font="courier",
         )
 
     p.set_background("#05080B", top="#101720")
@@ -195,13 +292,13 @@ def run(
         grid,
         scalars="probability",
         cmap="inferno",
-        clim=(lenPsi[0]/(-x0*y0*z0), lenPsi[1]/(-x0*y0*z0)),
-        opacity="sigmoid",
+        clim=get_clim("probability"),
+        opacity="linear",  # replaced by our own transfer function below
         opacity_unit_distance=max(dx, dy, dz) * 3.0,
         shade=False,
         blending="composite",
         scalar_bar_args={
-            "title": "Probability density |ψ|²",
+            "title": FIELDS["probability"]["title"],
             "font_family": "courier",
             "color": "white",
             "vertical": True,
@@ -211,41 +308,108 @@ def run(
             "width": 0.08,
             "bold": True,
             "italic": False,
-            "shadow": True,
             "use_opacity": False,
         },
     )
+    # The only scalar bar that exists at this point is the volume's.
+    # (pv.Volume has no .scalar_bar attribute; the bar lives on the plotter.)
+    volume_bar = next(iter(p.scalar_bars.values()), None)
 
-    pv.global_theme.allow_empty_mesh = True
-
-    # Three interactive orthogonal cut planes expose the internal structure
-    # without reducing the main view to a collection of 2D plots.
-    center = (0.0, 0.0, 0.0)
+    # ----------------------------------------------------------------------
+    # Slices (created hidden; geometry rebuilt in place only while visible)
+    # ----------------------------------------------------------------------
+    normals = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    # Offset by half a cell: a cut plane exactly through grid nodes gives
+    # coplanar / degenerate triangles.
+    slice_values = [0.5 * dx, 0.5 * dy, 0.5 * dz]
+    slice_meshes = [None, None, None]
     slice_actors = {}
 
-    def make_slice(axis, value):
-        origin = list(center)
-        origin[axis] = float(value)
-        normals = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
-        mesh = grid.slice(normal=normals[axis], origin=origin)
-        name = f"slice-{axis}"
-        if name in slice_actors:
-            p.remove_actor(slice_actors[name], render=False)
-        slice_actors[name] = p.add_mesh(
-            mesh,
-            scalars="probability",
-            cmap="inferno",
-            clim=(lenPsi[0]/(-x0*y0*z0), lenPsi[1]/(-x0*y0*z0)),
-            opacity=0.3,
-            show_scalar_bar=False,
-            lighting=False,
-            name=name,
-        )
-        return mesh
+    def update_slice(axis):
+        origin = [0.0, 0.0, 0.0]
+        origin[axis] = float(slice_values[axis])
+        new = grid.slice(normal=normals[axis], origin=origin)
 
-    slice_values = [0.0, 0.0, 0.0]
+        if slice_meshes[axis] is None:
+            slice_meshes[axis] = new
+            slice_actors[axis] = p.add_mesh(
+                new,
+                scalars=active(),
+                cmap="inferno",
+                opacity=0.3,
+                show_scalar_bar=False,
+                lighting=False,
+                name=f"slice-{axis}",
+                reset_camera=False,
+                render=False,
+            )
+            slice_actors[axis].SetVisibility(False)
+        else:
+            slice_meshes[axis].copy_from(new)
+
+        slice_actors[axis].SetVisibility(state["show_slices"])
+
     for axis in range(3):
-        make_slice(axis, slice_values[axis])
+        update_slice(axis)
+
+    def refresh_slices():
+        if not state["show_slices"]:
+            return
+        for axis in range(3):
+            update_slice(axis)
+
+    # ----------------------------------------------------------------------
+    # Field / color handling
+    # ----------------------------------------------------------------------
+    def select_array():
+        """(Re)select the displayed array; cheap, safe to call every frame."""
+        mapper = volume.mapper
+        mapper.SetScalarModeToUsePointFieldData()
+        mapper.SelectScalarArray(active())
+        mapper.SetArrayAccessMode(1)  # by name
+
+    def apply_visualization_settings():
+        field = active()
+        cfg = FIELDS[field]
+        clim = get_clim(field)
+
+        select_array()
+
+        ctf, otf = _build_transfer_functions(cfg["cmap"], clim, cfg["signed"])
+        volume.prop.SetColor(ctf)
+        volume.prop.SetScalarOpacity(otf)
+
+        lut = pv.LookupTable(cmap=cfg["cmap"], n_values=256)
+        lut.scalar_range = clim
+
+        if volume_bar is not None:
+            try:
+                volume_bar.SetLookupTable(lut)
+                volume_bar.SetTitle(cfg["title"])
+            except Exception:
+                if verbose:
+                    traceback.print_exc()
+
+        for actor in slice_actors.values():
+            m = actor.mapper
+            m.SetScalarModeToUsePointFieldData()
+            m.SelectColorArray(field)
+            m.SetLookupTable(lut)
+            m.SetScalarRange(*clim)
+
+        volume.mapper.Modified()
+
+    def refresh_volume():
+        """Push the displayed field from the simulator into the VTK grid."""
+        field = active()
+        psi = simulator.psi
+        values = xp.real(psi) if field == "real" else xp.abs(psi) ** 2
+        update_vtk_array(grid, field, to_cpu(values))
+
+        # The mapper can end up holding a stale copy of the dataset, so
+        # re-point it at the live grid and reselect the array.
+        volume.mapper.SetInputData(grid)
+        select_array()
 
     # Potential contours are optional: useful for seeing the confining
     # geometry, but hidden initially to keep the probability volume legible.
@@ -264,6 +428,7 @@ def run(
                     contours, scalars="potential", cmap="viridis",
                     opacity=0.22, line_width=1, show_scalar_bar=False,
                     name="potential-contours",
+                    reset_camera=False, render=False,
                 )
                 potential_actor.SetVisibility(False)
         except Exception:
@@ -275,43 +440,21 @@ def run(
         font_size=11,
         color="white",
         font="courier",
-        shadow=True,
         name="simulation-metrics",
         viewport=False,
     )
 
-    state = {
-        "paused": False,
-        "frame": 0,
-        "show_slices": False,
-        "show_potential": False,
-        "closed": False,
-        "hide_volume": False,
-    }
-
     def update_metrics():
         metrics_actor.SetText(2, _metrics(simulator, units))
 
-    def refresh_volume():
-        density = np.abs(to_cpu(simulator.psi)) ** 2
+    apply_visualization_settings()
 
-        update_vtk_array(grid, "probability", density)
-
-        volume.visibility = not state["hide_volume"]
-
-        volume.mapper.SetInputData(grid)
-        volume.mapper.Update()
-        volume.mapper.Modified()
-
-    def refresh_slices():
-        if not state["show_slices"]: return
-        for axis in range(3):
-            make_slice(axis, slice_values[axis])
-
+    # ----------------------------------------------------------------------
+    # Widgets
+    # ----------------------------------------------------------------------
     def set_slice(axis, value):
         slice_values[axis] = float(value)
-        make_slice(axis, value)
-        slice_actors[f"slice-{axis}"].SetVisibility(state["show_slices"])
+        update_slice(axis)
         p.render()
 
     slider_specs = [
@@ -323,7 +466,7 @@ def run(
         p.add_slider_widget(
             lambda value, a=axis: set_slice(a, value),
             bounds,
-            value=0.0,
+            value=slice_values[axis],
             title=label,
             pointa=(left, 0.08),
             pointb=(right, 0.08),
@@ -334,16 +477,74 @@ def run(
             tube_width=0.006,
         )
 
-    def toggle_pause(value):
-        state["paused"] = bool(value)
+    def set_clip(value):
+        state["clip"] = float(10.0 ** value)
+        apply_visualization_settings()
+        p.render()
+
+    p.add_slider_widget(
+        set_clip,
+        (-4.0, 0.0),
+        value=float(np.log10(CLIP_FRACTION)),
+        title="log10 clip",
+        pointa=(0.04, 0.2),
+        pointb=(0.04, 0.8),
+        style="modern",
+        color="#e5edf7",
+        title_height=0.025,
+        slider_width=0.018,
+        tube_width=0.006,
+        fmt="%.2f",
+    )
+
+    if scrollLower:
+        def set_func(value, widget):
+            int_val = int(round(value))
+            widget.GetSliderRepresentation().SetValue(int_val)
+
+            simulator.load_state(int_val - 1)
+
+            # Update immediately so it works while paused.
+            update_metrics()
+            refresh_volume()
+            refresh_slices()
+            p.render()
+
+        p.add_slider_widget(
+            set_func,
+            (1, len(simulator.lower)),
+            value=1,
+            style="modern",
+            color="#e5edf7",
+            slider_width=0.018,
+            tube_width=0.006,
+            pointa=(0.8, 0.15),
+            pointb=(0.8, 0.85),
+            fmt="%.0f",
+            pass_widget=True,
+        )
 
     def toggle_volume(value):
         state["hide_volume"] = bool(value)
+        volume.SetVisibility(not state["hide_volume"])
+        p.render()
 
     def toggle_slices(value):
         state["show_slices"] = bool(value)
-        for actor in slice_actors.values():
-            actor.SetVisibility(state["show_slices"])
+
+        if state["show_slices"]:
+            refresh_slices()
+        else:
+            for actor in slice_actors.values():
+                actor.SetVisibility(False)
+
+        p.render()
+
+    def toggle_real(value):
+        state["show_real"] = bool(value)
+        refresh_volume()               # load the newly selected field
+        apply_visualization_settings()
+        refresh_slices()
         p.render()
 
     if potential_actor is not None:
@@ -356,34 +557,43 @@ def run(
 
     add_top_right_checkbox(toggle_slices, "Slices", 100)
     add_top_right_checkbox(toggle_volume, "Hide Volume", 130)
+    add_top_right_checkbox(toggle_real, "Real Part Re(psi)", 160)
 
     def toggle_pause_key():
         state["paused"] = not state["paused"]
 
+    def rescale_key():
+        field = active()
+        values = grid.point_data[field]
+        if field == "real":
+            ref["real"] = max(float(np.max(np.abs(values))), 1e-12)
+        else:
+            ref["probability"] = max(float(np.max(values)), 1e-12)
+        apply_visualization_settings()
+        p.render()
+
     p.add_key_event("space", toggle_pause_key)
     p.add_key_event("r", p.reset_camera)
+    p.add_key_event("a", rescale_key)
 
     def tick(step):
-        if verbose: print("tick entered:", step, flush=True)
+        if state["closed"] or state["paused"]:
+            return
+
+        if verbose:
+            print("tick entered:", step, flush=True)
 
         try:
-            simulator.advance(dt, steps=3)
-            if verbose: print("advance done", flush=True)
+            start = time.perf_counter()
+            simulator.advance(dt, steps=steps)
+            end = time.perf_counter()
 
+            # print(f"Elapsed time: {end - start:.4f} seconds")
             update_metrics()
-            if verbose: print("metrics done", flush=True)
-
             refresh_volume()
-            if verbose: print("volume done", flush=True)
-
             refresh_slices()
-            if verbose: print("slices done", flush=True)
-
             p.render()
-            if verbose: print("render done", flush=True)
-
         except Exception:
-            import traceback
             traceback.print_exc()
 
     p.iren.initialize()
@@ -398,7 +608,6 @@ def run(
     p.enable_terrain_style(mouse_wheel_zooms=True)
     p.reset_camera()
     # font_path = Path(__file__).parent / "fonts" / "SynteticAsrocuus.otf"
-
     # apply_custom_font(p, font_path)
     try:
         p.show()

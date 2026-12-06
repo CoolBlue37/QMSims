@@ -28,16 +28,14 @@ class QMSim3D:
         self.X,self.Y,self.Z = xp.meshgrid(self.x,self.y,self.z,indexing="ij")
 
         self.V = xp.asarray(self._evaluate_field(potential,"potential"),dtype=xp.float64)
-        self.absorber = xp.asarray(xp.zeros(self.res,dtype=xp.complex64) if absorber is None else self._evaluate_field(absorber,"absorber"),dtype=xp.complex64)
-        self.V_eff = self.V.astype(xp.complex64)+self.absorber
+        self.absorber = xp.asarray(xp.zeros(self.res,dtype=xp.complex128) if absorber is None else self._evaluate_field(absorber,"absorber"),dtype=xp.complex128)
+        self.V_eff = self.V.astype(xp.complex128)+self.absorber
 
-        self.psi = xp.asarray(initial_wavepacket(self.X,self.Y,self.Z,self.dX,xp),dtype=xp.complex64)
+        self.psi = xp.asarray(initial_wavepacket(self.X,self.Y,self.Z,self.dX,xp),dtype=xp.complex128)
         if self.psi.shape != self.res: 
             raise ValueError(f"initial wavepacket returned {self.psi.shape}; expected {self.res}")
         if normalize_initial:
-            norm = xp.sum(xp.abs(self.psi)**2)*self.dV
-            if to_scalar(norm) <= 0: raise ValueError("initial wavepacket has zero norm")
-            self.psi /= xp.sqrt(norm)
+            self.renorm()
         
         self.lower=[]; self.energies=[]; self.searching=False; self.n_target=0; self._E_prev=xp.inf; self.normalize=False
 

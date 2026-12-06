@@ -28,7 +28,7 @@ class EigenSim3DITE(QMSim3D):
     
     def _new_guess(self):
         xp=self.xp; rng=xp.random.default_rng(len(self.lower))
-        self.psi=(rng.standard_normal(self.res)+1j*rng.standard_normal(self.res)).astype(xp.complex64)
+        self.psi=(rng.standard_normal(self.res)+1j*rng.standard_normal(self.res)).astype(xp.complex128)
         self._project_out(); self.renorm(); self.time=0.0; self._E_prev=xp.inf
     
     def _project_out(self):
@@ -56,7 +56,7 @@ class EigenSim3DITE(QMSim3D):
     def load_superposition(self,coeffs):
         if len(coeffs)!=len(self.lower):
             if len(coeffs)>len(self.lower): raise ValueError("coefficient list is longer than the stored eigenstate list")
-        self.psi=sum(c*s for c,s in zip(coeffs,self.lower)).astype(self.xp.complex64)
+        self.psi=sum(c*s for c,s in zip(coeffs,self.lower)).astype(self.xp.complex128)
         self.renorm()
         self.time=0.0; self.searching=False
 
@@ -75,7 +75,7 @@ class EigenSim3DITE(QMSim3D):
             saved=str(data['tag'])
 
             if tag and saved and tag!=saved: raise ValueError(f"tag mismatch: file '{saved}', requested '{tag}'")
-            states=[self.xp.asarray(s,dtype=self.xp.complex64) for s in data['states']]
+            states=[self.xp.asarray(s,dtype=self.xp.complex128) for s in data['states']]
             energies=[float(e) for e in data['energies']]
 
         if append: 
