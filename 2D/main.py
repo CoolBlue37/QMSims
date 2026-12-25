@@ -27,18 +27,18 @@ def main():
     import time
 
     res=256
-    size=10
+    size=7.5
     sim = LOBPCGEigenSim2D(
         size=(size, size),
         res=(res, res),
         mass=1.0,
-        potential=RingOscillator(omega=1, r_0=5),
+        potential=HarmonicOscillator(omega=1),
         initial_wavepacket=GaussianWavepacket(
             position=(0, 0.0),
             momentum=(0.0, 0.0),
             spread=(0.1, 0.1),
         ),
-        integrator=SplitStepFourier(relativistic=False),
+        integrator=SplitStepFourier(relativistic=True, c=1),
         absorber=None, 
         use_gpu=True,  # Change to True to use CuPy/CUDA.
         lobpcg_tol=1e-7,
@@ -49,7 +49,7 @@ def main():
 
     print("Initialized")
 
-    print(sim.dX)
+    # print(sim.dX)
 
     N=20
     path = "qho_hatom2_res256.npz"
@@ -62,9 +62,7 @@ def main():
         end = time.perf_counter()
         print(f"Elapsed time: {end - start:.6f} seconds")
 
-    sim.normalize=False
-
-    run(sim, dt=0.1, lenPot=(-10, 10.0), lenPsi=(-0.5, 0.5), units="Hartree", scrollLower=True)
+    run(sim, dt=0.025, lenPot=(-10, 10.0), lenPsi=(-0.5, 0.5), units="Hartree", scrollLower=True)
 
 if __name__ == "__main__":
     main()

@@ -98,6 +98,7 @@ def run(simulator, dt, lenPot, lenPsi, units="Hartree", frames=400, interval=20,
         if frame % CLIM_EVERY == 0:
             pmax = float(np.max(s["prob"]))
             prob_image.set_clim(0.0, pmax if pmax > 0 else 1.0)
+            real_image.set_clim(-pmax**0.5, pmax**0.5)
             fig.canvas.draw_idle()   # refresh colorbar; blit cache is rebuilt after
 
         E, t, x, y = s["E"], s["time"], s["x"], s["y"]

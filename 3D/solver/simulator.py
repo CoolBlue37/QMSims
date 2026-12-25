@@ -82,21 +82,13 @@ class QMSim3D:
     
     def get_energy_expectation(self):
         xp=self.xp
-        pk=xp.fft.fftn(self.psi)
-        ks=[2*xp.pi*xp.fft.fftfreq(n,d=d) for n,d in zip(self.res,self.dX)]
-        kx,ky,kz=xp.meshgrid(*ks,indexing='ij'); k2=kx*kx+ky*ky+kz*kz
-        kinetic=xp.sum(k2*xp.abs(pk)**2)*self.dV/(2*self.mass*int(__import__('math').prod(self.res)))
-        potential=xp.sum(xp.real(self.V)*xp.abs(self.psi)**2)*self.dV
-        return to_scalar(kinetic+potential)
+        H = self.HPsi()
+        H_exp = xp.sum(xp.conj(self.psi)*H) * self.dV
+        return to_scalar(H_exp.real)
 
-    def HPsi(self):
-        xp=self.xp
-        pk=xp.fft.fftn(self.psi)
-        ks=[2*xp.pi*xp.fft.fftfreq(n,d=d) for n,d in zip(self.res,self.dX)]
-        kx,ky,kz=xp.meshgrid(*ks,indexing='ij'); k2=kx*kx+ky*ky+kz*kz
-        H=xp.fft.ifftn(k2*pk/(2.0*self.mass))
-        H+=xp.real(self.V)*self.psi
-        return H
+    def HPsi(self, psi=None):
+        if psi is None: psi = self.psi
+        return self.integrator.HPsi(psi, self.V_eff, self.dX, self.res, self.mass, self.xp)
     
     def snapshot(self, axis=2, index=None):
         """Return CPU XY slice plus metrics; axis is the sliced dimension."""

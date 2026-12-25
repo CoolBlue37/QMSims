@@ -36,23 +36,23 @@ config = {
     "px": 0.0,
     "py": 0.0,
     "pz": 0.0,
-    "kx": 0.5,
-    "ky": 0.5,
-    "kz": 0.5,
+    "kx": 3.0,
+    "ky": 3.0,
+    "kz": 3.0,
     "pos_x": 0.0,
     "pos_y": 0.0,
     "pos_z": 0.0,
     "e": 1.0,
     "mu": 10.0,
-    "b0_z": 0.,       # Uniform B-field magnitude along Z
-    "b_grad": 0.0,     # Stern-Gerlach field gradient (dB/dz)
-    "show_b_field": False,
-    "show_a_field": False,
-    "res_x": 92,
-    "res_y": 92,
-    "res_z": 92,
+    "b0_z": 0.5,       # Uniform B-field magnitude along Z
+    "b_grad": 0.01,     # Stern-Gerlach field gradient (dB/dz)
+    "show_b_field": True,
+    "show_a_field": True,
+    "res_x": 64,
+    "res_y": 64,
+    "res_z": 64,
     "spin_choice": "Spin Up (+Z)",
-    "a_field_idx": 0,
+    "a_field_idx": 5,
     "mode": 0
 }
 
@@ -358,8 +358,8 @@ def build_control_window():
 
 
 def main():
-    dt = -0.01j
-    size = (1.5, 1.5, 1.5)
+    dt = 0.1
+    size = (20, 20, 20)
     substeps_per_frame = 3
     frame_queue = queue.Queue(maxsize=10)   # volumetric density
     scalar_queue = queue.Queue()            # time/energy/momenta/spin
@@ -390,7 +390,7 @@ def main():
                         initialSpread=(config["kx"], config["ky"], config["kz"]),
                         mass=1.0, dt=dt, e=config["e"], mu=config["mu"],
                         initSpin=init_spin, b_field_fn=b_fn, a_field_fn=a_fn, phi_fn=HAtomE(config["e"]),
-                        time_dependent=True, normalize=True
+                        time_dependent=True
                     )
                     active_sim = sim
                     config["restart_requested"] = False
@@ -404,7 +404,6 @@ def main():
 
                     t0 = time.perf_counter()
                     for _ in range(substeps_per_frame):
-                        pass
                         sim.step(dt)
                     cp.cuda.Stream.null.synchronize()
                     t_step = time.perf_counter() - t0
@@ -603,7 +602,7 @@ def main():
                     scalars="density",
                     cmap="viridis",
                     opacity="sigmoid",
-                    clim=[0, 0.01 * float(cp.sum(cp.abs(active_sim.psi)**2, axis=-1).max())],
+                    clim=[0, 5.0 / (size[0] * size[1] * size[2])],
                     show_scalar_bar=False
                 )
             else:

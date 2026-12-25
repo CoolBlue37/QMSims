@@ -21,11 +21,13 @@ def main():
             [-26.0,  10.0,  56.0]
         ], dtype=cp.float64) / 9.0
 
-    potential = AnisotrpoicHarmonicOscillator(K=K)
+    # potential = RingOscillator(omega=2, r_0=2.5)
+    potential = HarmonicOscillator(omega=2)
+    # potential = AnisotrpoicHarmonicOscillator(K=K)
 
     sim=EigenSim3DLOBPCG(
-        size=(6,6,6),
-        res=(128, 128, 128),
+        size=(3,3,3),
+        res=(66, 66, 66),
         mass=1.0,
         # potential=HarmonicOscillator(omega=2),
         potential=potential,
@@ -39,50 +41,22 @@ def main():
 
     print("Initialized")
 
-    N=20
-    sim.normalize=False
+    N=5
+    sim.normalize=True
     start = time.perf_counter()
-    # E, states = sim.find_states(N)
-    E, states = sim.load_states("qho.npz")
+    E, states = sim.find_states(N)
+    # E, states = sim.load_states("qho.npz")
     end = time.perf_counter()
     print(f"Elapsed time: {end - start:.6f} seconds")
 
-    sim.save_states("qho.npz")
+    # sim.save_states("qho.npz")
 
     # input()
 
     run(sim, 0.01, (0, 30), (0, 2.5), frames=2000, scrollLower=True)
     print(potential.exact_energies(2))
 
-    sim.load_superposition([1, 1])
-    run(sim, 0.01, (0, 30), (0, 2.5), frames=2000, scrollLower=False)
-
-    sim.load_superposition([1, 1, 1, 1])
-    run(sim, 0.01, (0, 30), (0, 2.5), frames=2000, scrollLower=False)
-
-    dx = np.asarray(to_cpu(sim.dx))  # Replace if your simulator stores spacing differently
-    dV = dx**3
-
-    for i in range(N):
-        sim.load_state(i)
-        residual = to_cpu(sim.HPsi() - E[i]*states[i])
-        residual = np.sqrt(np.sum(np.abs(residual)**2)*dV)
-        residual /= np.sqrt(to_cpu(sim.norm()))
-        print(f"Residiual - State {i+1}:", residual)
-
-    states = np.asarray(to_cpu(states))
-
-
-    # Flatten spatial dimensions
-    states = states.reshape(N, -1)
-
-    # Overlap matrix
-    S = states.conj() @ states.T * dV
-
-    # Maximum deviation from the identity
-    I = np.eye(N)
-    print("Maximum orthogonality error:",
-        np.max(np.abs(S - I)))
+    sim.diagnose()
     
     
 if __name__=='__main__': 

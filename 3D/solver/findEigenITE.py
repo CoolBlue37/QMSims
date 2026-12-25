@@ -86,3 +86,24 @@ class EigenSim3DITE(QMSim3D):
 
         self.searching=False
         return self.xp.asarray(self.energies),self.xp.asarray(self.lower)
+
+    def diagnose(self, verbose=True):
+        xp=self.xp
+        N=len(self.lower)
+        residuals = []
+        for i in range(N):
+            residual = self.HPsi(self.lower[i]) - self.energies[i]*self.lower[i]
+            residual = xp.sqrt(xp.sum(xp.abs(residual)**2)*self.dV)
+            residual /= xp.sqrt(self.norm())
+            residuals.append(residual)
+            if verbose: print(f"Residiual - State {i+1}:", residual)
+
+        states = xp.asarray(self.lower).reshape(N, -1)
+        S = states.conj() @ states.T * self.dV
+        # Maximum deviation from the identity
+        I = xp.eye(N)
+        MaxErr=xp.max(xp.abs(S - I))
+        if verbose: print("Maximum orthogonality error:", MaxErr)
+
+        return residuals, MaxErr, S
+

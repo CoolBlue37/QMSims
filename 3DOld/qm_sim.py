@@ -2,26 +2,24 @@ import cupy as cp
 import numpy as np
 from cupyx.scipy.fft import get_fft_plan
 import math
-from utils.HAtom import (
+from HAtom import (
     func1S, func2S, func2Py, func3S, func3Py, func3Dy2 
 )
 
-import cufinufft
-
-F32 = cp.float32
-C64 = cp.complex64
+F32 = cp.float64
+C64 = cp.complex128
 
 # --- CUDA Elementwise Kernels ---
 fused_vp_math = cp.ElementwiseKernel(
-    'T dP_dx, T dP_dy, T dP_dz, U Ax, U Ay, U Az, float32 factor',
+    'T dP_dx, T dP_dy, T dP_dz, U Ax, U Ay, U Az, float64 factor',
     'T out',
     'out = factor * (Ax * dP_dx + Ay * dP_dy + Az * dP_dz);',
     'fused_vp_math'
 )
 
 fused_finite_diff_vp = cp.ElementwiseKernel(
-    'raw C psi, raw float32 Ax, raw float32 Ay, raw float32 Az, '
-    'float32 dx, float32 dy, float32 dz, float32 factor, int32 resX, int32 resY, int32 resZ',
+    'raw C psi, raw float64 Ax, raw float64 Ay, raw float64 Az, '
+    'float64 dx, float64 dy, float64 dz, float64 factor, int32 resX, int32 resY, int32 resZ',
     'C out',
     '''
     int idx = i / 2;
@@ -33,9 +31,9 @@ fused_finite_diff_vp = cp.ElementwiseKernel(
     
     #define PSI_AT(X, Y, Z) psi[(((X + resX) % resX) * resY * resZ + ((Y + resY) % resY) * resZ + ((Z + resZ) % resZ)) * 2 + spin]
     
-    C dP_dx = (-PSI_AT(x+2, y, z) + 8.0f*PSI_AT(x+1, y, z) - 8.0f*PSI_AT(x-1, y, z) + PSI_AT(x-2, y, z)) / (12.0f * dx);
-    C dP_dy = (-PSI_AT(x, y+2, z) + 8.0f*PSI_AT(x, y+1, z) - 8.0f*PSI_AT(x, y-1, z) + PSI_AT(x, y-2, z)) / (12.0f * dy);
-    C dP_dz = (-PSI_AT(x, y, z+2) + 8.0f*PSI_AT(x, y, z+1) - 8.0f*PSI_AT(x, y, z-1) + PSI_AT(x, y, z-2)) / (12.0f * dz);
+    C dP_dx = (-PSI_AT(x+2, y, z) + 8.0*PSI_AT(x+1, y, z) - 8.0*PSI_AT(x-1, y, z) + PSI_AT(x-2, y, z)) / (12.0 * dx);
+    C dP_dy = (-PSI_AT(x, y+2, z) + 8.0*PSI_AT(x, y+1, z) - 8.0*PSI_AT(x, y-1, z) + PSI_AT(x, y-2, z)) / (12.0 * dy);
+    C dP_dz = (-PSI_AT(x, y, z+2) + 8.0*PSI_AT(x, y, z+1) - 8.0*PSI_AT(x, y, z-1) + PSI_AT(x, y, z-2)) / (12.0 * dz);
     
     int field_idx = x * resY * resZ + y * resZ + z;
     out = factor * (Ax[field_idx] * dP_dx + Ay[field_idx] * dP_dy + Az[field_idx] * dP_dz);
@@ -103,9 +101,9 @@ def LightWaveA(Amp=0.02, omega=0.344):
         return Ax, Ay, Az
     return fn
 
-def LightWaveB(Amp=0.02, omega=0.05965):
+def LightWaveB(Amp=0.02, omega=0.344):
     def fn(X, Y, Z, t):
-        Bz = F32(Amp/137)*cp.sin(omega*(X/137-t))
+        Bz = F32(Amp/137)*cp.cos(omega*(X/137-t))
         Bx = cp.zeros_like(Bz)
         By = cp.zeros_like(Bz)
         return Bx, By, Bz
@@ -271,13 +269,14 @@ class QM_Sim_3D:
         return self.e * phase
 
     def initPsi(self, X, Y, Z):
-        x, y, z = X - self.x_0, Y - self.y_0, Z - self.z_0
-        momentum_phase = cp.exp(1j * ((self.px * x + self.py * y + self.pz * z) - self._peierls_phase(X, Y, Z)))
-        norm = (1 / ((2 * cp.pi)**1.5 * self.kx * self.ky * self.kz)) ** 0.5
-        envelope = cp.exp(-(x**2 / (4*self.kx**2) + y**2 / (4*self.ky**2) + z**2 / (4*self.kz**2)))
-        return (norm * envelope * momentum_phase)[..., cp.newaxis] * self.initSpin
-
-        # return func1S(self.mass, self.e, self.x1, self.y1, self.z1)[..., cp.newaxis] * self.initSpin
+        # x, y, z = X - self.x_0, Y - self.y_0, Z - self.z_0
+        # momentum_phase = cp.exp(1j * ((self.px * x + self.py * y + self.pz * z) - self._peierls_phase(X, Y, Z)))
+        # norm = (1 / ((2 * cp.pi)**1.5 * self.kx * self.ky * self.kz)) ** 0.5
+        # envelope = cp.exp(-(x**2 / (4*self.kx**2) + y**2 / (4*self.ky**2) + z**2 / (4*self.kz**2)))
+        # return (norm * envelope * momentum_phase)[..., cp.newaxis] * self.initSpin
+        psi = func1S(self.mass, self.e, self.x1, self.y1, self.z1)[..., cp.newaxis] * self.initSpin
+        psi /= cp.sqrt(cp.sum(cp.abs(psi)**2) * self.dx*self.dy*self.dz)
+        return psi
 
     def _precompute_magnetic_transform(self, dt):
         Bmag = cp.sqrt(self.B2)
@@ -309,9 +308,9 @@ class QM_Sim_3D:
                              self.dx, self.dy, self.dz, factor, self.resX, self.resY, self.resZ, out)
         return out
 
-    def stepVectorMomentum(self):
+    def stepVectorMomentum(self, dt):
         factor = (-self.e / self.mass)
-        sub_dt = (self.dt/2) / self.vp_subcycles
+        sub_dt = (dt/2) / self.vp_subcycles
         for _ in range(self.vp_subcycles):
             k1 = self._vp_deriv(self.psi, factor)
             k2 = self._vp_deriv(self.psi + 0.5 * sub_dt * k1, factor)
@@ -321,36 +320,6 @@ class QM_Sim_3D:
         psiK = cp.fft.fftn(self.psi, axes=(0, 1, 2))
         psiK *= self.momentum_phase * self.dealias_filter
         self.psi = cp.fft.ifftn(psiK, axes=(0, 1, 2))
-
-    def stepVectorMomentumCharacteristic(self):
-
-        z = cp.stack(cp.meshgrid(self.x1, self.y1, self.z1, indexing="ij"), axis=0)
-
-        z = self.characteristicEvolve(z, self.dt/2)
-
-        pk = cp.fft.fftn(self.psi, axes=(0, 1, 2))
-
-        self.psi = cp.stack(
-            cufinufft.nufft3d2(z[0], z[1], z[2], pk[0]),
-            cufinufft.nufft3d2(z[0], z[1], z[2], pk[0]),
-            axis=-1
-            )
-
-    def characteristicEvolve(self, z, dt):
-        sub_dt = -dt/self.vp_subcycles
-        for i in range(self.vp_subcycles):
-            z = self.characteristicRK4(z, self.t+sub_dt*i+dt, sub_dt)
-
-        return z
-
-    def characteristicRK4(self, z, t, dt):
-        factor = (self.e / self.mass)
-        k1 = dt*factor*self.a_field_fn(z[0], z[1], z[2], t)
-        k2 = dt*factor*self.a_field_fn(z[0]+k1[0]/2, z[1]+k1[1]/2, z[2]+k1[2]/2, t+dt/2)
-        k3 = dt*factor*self.a_field_fn(z[0]+k2[0]/2, z[1]+k2[1]/2, z[2]+k2[2]/2, t+dt/2)
-        k4 = dt*factor*self.a_field_fn(z[0]+k3[0], z[1]+k3[1], z[2]+k3[2], t+dt)
-
-        return z+(k1+2*k2+2*k3+k4)/6
 
     def stepMask(self):
         self.psi *= self.ampMask[..., cp.newaxis]
@@ -374,9 +343,9 @@ class QM_Sim_3D:
             self.stepPhi(dt)
             self.stepMask()
             self.stepMagnetic(dt)
-            if self.e != 0: self.stepVectorMomentumCharacteristic()
+            if self.e != 0: self.stepVectorMomentum(dt)
             self.stepMomentum(dt)
-            if self.e != 0: self.stepVectorMomentumCharacteristic()
+            if self.e != 0: self.stepVectorMomentum(dt)
             self.stepMagnetic(dt)
             self.stepMask()
             self.stepPhi(dt)
@@ -417,27 +386,25 @@ class QM_Sim_3D:
             kinematicMomentum = cp.stack([piX, piY, piZ])
 
         state1S = func1S(self.mass, self.e, self.x1, self.y1, self.z1)
+
         state2S = func2S(self.mass, self.e, self.x1, self.y1, self.z1)
+
         state2Py = func2Py(self.mass, self.e, self.x1, self.y1, self.z1)
+
         state3S = func3S(self.mass, self.e, self.x1, self.y1, self.z1)
+
         state3Py = func3Py(self.mass, self.e, self.x1, self.y1, self.z1)
+
         state3Dy2 = func3Dy2(self.mass, self.e, self.x1, self.y1, self.z1)
 
-        state1S = state1S[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
-        state2S = state2S[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
-        state2Py = state2Py[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
-        state3S = state3S[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
-        state3Py = state3Py[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
-        state13Dy2 = state3Dy2[..., cp.newaxis] * cp.array([1/cp.sqrt(2), 1/cp.sqrt(2)])
-
         
         
-        align1S = cp.abs(cp.sum(cp.conj(state1S) * self.psi) * self.dx*self.dy*self.dz)**2
-        align2S = cp.abs(cp.sum(cp.conj(state2S) * self.psi) * self.dx*self.dy*self.dz)**2
-        align2Py = cp.abs(cp.sum(cp.conj(state2Py) * self.psi) * self.dx*self.dy*self.dz)**2
-        align3S = cp.abs(cp.sum(cp.conj(state3S) * self.psi) * self.dx*self.dy*self.dz)**2
-        align3Py = cp.abs(cp.sum(cp.conj(state3Py) * self.psi) * self.dx*self.dy*self.dz)**2
-        align3Dy2 = cp.abs(cp.sum(cp.conj(state3Dy2) * self.psi) * self.dx*self.dy*self.dz)**2
+        align1S = cp.abs(cp.sum(state1S[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
+        align2S = cp.abs(cp.sum(state2S[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
+        align2Py = cp.abs(cp.sum(state2Py[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
+        align3S = cp.abs(cp.sum(state3S[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
+        align3Py = cp.abs(cp.sum(state3Py[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
+        align3Dy2 = cp.abs(cp.sum(state3Dy2[..., cp.newaxis] * self.psi) * self.dx*self.dy*self.dz)**2
 
         aligns = [align1S, align2S, align2Py, align3S, align3Py, align3Dy2]
 
